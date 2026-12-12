@@ -122,6 +122,23 @@ video factory).
 | 35 | [AI Minecraft](opus-vs-glm-5.2/35-ai-minecraft/PROMPT.md) | voxel world — mine, chop a tree, craft a sword, kill a pig (three.js) |
 | 36 | [Text Write-On Animation](opus-vs-glm-5.2/36-text-write-on/PROMPT.md) | Remotion word-synced kinetic typography from a spoken line (bring your own audio) |
 
+### opus 5.5 solo — 7 New One-Shots
+**Watch: (video coming — link lands here at publish)**
+
+Seven brand-new one-shot prompts, each fired once at `claude-opus-5-5` on high effort, one
+agent per prompt, all at the same time. Mostly games: a stunt bike, an idle miner, 100 cars
+learning a track, a hard platformer, a boss fight, a skate rail, plus a narrated history Short.
+
+| # | Prompt | What it is |
+|---|--------|------------|
+| 37 | [Trials Bike](opus-5.5-solo/37-trials-bike/PROMPT.md) | physics stunt bike platformer, lean + throttle, 3 tracks, checkpoints, fault counter (three.js) |
+| 38 | [Idle Space Miner](opus-5.5-solo/38-idle-space-miner/PROMPT.md) | idle game: drills and weapons on cooldowns mine a planet, ore, upgrades, boss, offline earnings |
+| 39 | [Ghost Car AI](opus-5.5-solo/39-ghost-car-ai/PROMPT.md) | 100 neural-net F1 cars learn a stunt track by evolution, broadcast cameras — gold prompt + Opus 5.5 build |
+| 40 | [Precision Platformer](opus-5.5-solo/40-precision-platformer/PROMPT.md) | hard pixel-art platformer, dash + double jump from second one, one brutal mountain map |
+| 41 | [Souls Boss](opus-5.5-solo/41-souls-boss/PROMPT.md) | third-person 3D boss fight: stamina, dodge roll, lock-on, two-phase boss (three.js) |
+| 42 | [History Short](opus-5.5-solo/42-history-short/PROMPT.md) | 45-second vertical cartoon history Short, narrated, captioned, plays in the browser |
+| 43 | [Skate Rail](opus-5.5-solo/43-skate-rail/PROMPT.md) | 3D skater on a handrail under a bridge, grind tricks, realistic lighting (three.js) |
+
 ## Rules every episode runs under
 
 - **One shot each** — no back-and-forth, no retries.
@@ -129,7 +146,7 @@ video factory).
 - Libraries from a CDN allowed; bundled asset files not.
 - Builds into private codebases ship as **patches of every line the model
   wrote** — the prompt is the product, the patch is the proof.
-- Model is logged per episode (ep1–ep2: `claude-fable-5`; ship-or-skip-ep1 + five-agents-one-afternoon: `claude-opus-4-8`; fusion-vs-opus-4.8: `openrouter/fusion` vs `anthropic/claude-opus-4.8`; opus-vs-glm-5.2: `anthropic/claude-opus-4-8` vs `z-ai/glm-5.2`).
+- Model is logged per episode (ep1–ep2: `claude-fable-5`; ship-or-skip-ep1 + five-agents-one-afternoon: `claude-opus-4-8`; fusion-vs-opus-4.8: `openrouter/fusion` vs `anthropic/claude-opus-4.8`; opus-vs-glm-5.2: `anthropic/claude-opus-4-8` vs `z-ai/glm-5.2`; opus-5.5-solo: `claude-opus-5-5`, high effort).
 - The **Ship or Skip** series is the exception to "one shot each": each build is brainstormed with the agent first, then built — the take-home prompt is the brainstorm-first brief.
 
 MIT licensed. Yoink anything.
