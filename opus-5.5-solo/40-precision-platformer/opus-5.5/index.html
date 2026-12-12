@@ -1,0 +1,1630 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Night Ascent</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05060d; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: block; background: #05060d; }
+</style>
+</head>
+<body>
+<canvas id="game" width="320" height="184"></canvas>
+<script>
+"use strict";
+// ============================================================
+//  NIGHT ASCENT — a precision platformer on a mountain at night
+// ============================================================
+const W = 320, H = 184, T = 8, COLS = 40, ROWS = 23;
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+function fitCanvas() {
+  const s = Math.max(1, Math.floor(Math.min(window.innerWidth / W, window.innerHeight / H)));
+  canvas.style.width = (W * s) + 'px';
+  canvas.style.height = (H * s) + 'px';
+}
+window.addEventListener('resize', fitCanvas);
+fitCanvas();
+
+// ---------- utils ----------
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const approach = (v, t, d) => v < t ? Math.min(v + d, t) : Math.max(v - d, t);
+const lerp = (a, b, t) => a + (b - a) * t;
+const sign = v => v > 0 ? 1 : v < 0 ? -1 : 0;
+function hash(x, y, s = 0) {
+  let h = (x * 374761393 + y * 668265263 + s * 2147483647) | 0;
+  h = (h ^ (h >>> 13)) * 1274126177 | 0;
+  h = h ^ (h >>> 16);
+  return (h >>> 0) / 4294967295;
+}
+function vnoise(x, s = 0) { // smooth 1D value noise
+  const i = Math.floor(x), f = x - i;
+  const a = hash(i, 0, s), b = hash(i + 1, 0, s);
+  const u = f * f * (3 - 2 * f);
+  return a + (b - a) * u;
+}
+function fbm(x, s = 0) {
+  return vnoise(x, s) * 0.55 + vnoise(x * 2.1, s + 7) * 0.28 + vnoise(x * 4.3, s + 13) * 0.17;
+}
+const overlap = (ax, ay, aw, ah, bx, by, bw, bh) => ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// ---------- input ----------
+const keys = new Set();
+const pressedQ = { jump: 0, dash: 0 };
+const KEYMAP = {
+  left: ['ArrowLeft', 'KeyA'], right: ['ArrowRight', 'KeyD'], up: ['ArrowUp', 'KeyW'], down: ['ArrowDown', 'KeyS'],
+  jump: ['KeyC', 'Space', 'KeyK'], dash: ['ShiftLeft', 'ShiftRight', 'KeyX', 'KeyJ'], grab: ['KeyZ', 'KeyV', 'KeyL'],
+};
+const gp = { left: false, right: false, up: false, down: false, jump: false, dash: false, grab: false, start: false };
+let gpPrev = { jump: false, dash: false, start: false };
+let anyKeyHandler = null;
+window.addEventListener('keydown', e => {
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  if (e.repeat) return;
+  keys.add(e.code);
+  if (KEYMAP.jump.includes(e.code)) pressedQ.jump++;
+  if (KEYMAP.dash.includes(e.code)) pressedQ.dash++;
+  if (anyKeyHandler) anyKeyHandler(e.code);
+});
+window.addEventListener('keyup', e => keys.delete(e.code));
+window.addEventListener('blur', () => keys.clear());
+function held(name) { return KEYMAP[name].some(k => keys.has(k)) || gp[name]; }
+function pollGamepad() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  const p = pads && Array.from(pads).find(Boolean);
+  if (!p) return;
+  const ax = p.axes[0] || 0, ay = p.axes[1] || 0, b = i => !!(p.buttons[i] && p.buttons[i].pressed);
+  gp.left = ax < -0.4 || b(14); gp.right = ax > 0.4 || b(15);
+  gp.up = ay < -0.4 || b(12); gp.down = ay > 0.4 || b(13);
+  gp.jump = b(0) || b(3); gp.dash = b(2) || b(1); gp.grab = b(4) || b(5) || b(6) || b(7); gp.start = b(9);
+  if (gp.jump && !gpPrev.jump) { pressedQ.jump++; if (anyKeyHandler) anyKeyHandler('PadJump'); }
+  if (gp.dash && !gpPrev.dash) pressedQ.dash++;
+  if (gp.start && !gpPrev.start && anyKeyHandler) anyKeyHandler('Escape');
+  gpPrev = { jump: gp.jump, dash: gp.dash, start: gp.start };
+}
+
+// ---------- 3x5 pixel font ----------
+const FONT = {
+  '0': '75557', '1': '26227', '2': '71747', '3': '71717', '4': '55711', '5': '74717', '6': '74757', '7': '71122', '8': '75757', '9': '75717',
+  'A': '25755', 'B': '65656', 'C': '34443', 'D': '65556', 'E': '74647', 'F': '74644', 'G': '34553', 'H': '55755', 'I': '72227',
+  'J': '11152', 'K': '55655', 'L': '44447', 'M': '57755', 'N': '65555', 'O': '25552', 'P': '65644', 'Q': '25563', 'R': '65655',
+  'S': '34216', 'T': '72222', 'U': '55557', 'V': '55552', 'W': '55775', 'X': '55255', 'Y': '55222', 'Z': '71247',
+  ':': '02020', '.': '00002', '!': '22202', '/': '11244', '-': '00700', "'": '22000', ',': '00024', '?': '71302', '+': '02720',
+  '(': '24442', ')': '21112', ' ': '00000', '>': '42124', '<': '12421', '=': '07070',
+};
+function textWidth(s, sc = 1) { return s.length * 4 * sc - sc; }
+function drawText(g, s, x, y, col, sc = 1, shadow = 'rgba(0,0,0,0.6)') {
+  s = s.toUpperCase();
+  if (shadow) drawTextRaw(g, s, x + sc, y + sc, shadow, sc);
+  drawTextRaw(g, s, x, y, col, sc);
+}
+function drawTextRaw(g, s, x, y, col, sc) {
+  g.fillStyle = col;
+  for (let i = 0; i < s.length; i++) {
+    const gl = FONT[s[i]] || FONT['?'];
+    for (let r = 0; r < 5; r++) {
+      const bits = +gl[r];
+      for (let c = 0; c < 3; c++) if (bits & (4 >> c)) g.fillRect(x + (i * 4 + c) * sc, y + r * sc, sc, sc);
+    }
+  }
+}
+function drawTextC(g, s, cx, y, col, sc = 1, shadow) { drawText(g, s, Math.round(cx - textWidth(s, sc) / 2), y, col, sc, shadow); }
+
+// ============================================================
+//  AUDIO — everything synthesized with WebAudio
+// ============================================================
+const Audio = (() => {
+  let ac = null, master, musicBus, sfxBus, noiseBuf, pulse12, pulse25, pulse50;
+  let muted = false, musicOn = true;
+  let nextStep = 0, step = 0, timerId = null;
+  const BPM = 138, STEP = 60 / BPM / 4; // 16th notes
+  const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+
+  function pulseWave(duty) {
+    const n = 64, re = new Float32Array(n), im = new Float32Array(n);
+    for (let i = 1; i < n; i++) im[i] = (2 / (i * Math.PI)) * Math.sin(i * Math.PI * duty);
+    return ac.createPeriodicWave(re, im);
+  }
+  function init() {
+    if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    ac = new AC();
+    master = ac.createGain(); master.gain.value = 0.8;
+    const comp = ac.createDynamicsCompressor();
+    comp.threshold.value = -14; comp.ratio.value = 4;
+    master.connect(comp); comp.connect(ac.destination);
+    musicBus = ac.createGain(); musicBus.gain.value = 0.22; musicBus.connect(master);
+    sfxBus = ac.createGain(); sfxBus.gain.value = 0.5; sfxBus.connect(master);
+    // echo on music for space
+    const dly = ac.createDelay(1); dly.delayTime.value = STEP * 3;
+    const fb = ac.createGain(); fb.gain.value = 0.28;
+    const dlf = ac.createBiquadFilter(); dlf.type = 'lowpass'; dlf.frequency.value = 2200;
+    musicBus.connect(dly); dly.connect(dlf); dlf.connect(fb); fb.connect(dly); dlf.connect(master);
+    noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    pulse12 = pulseWave(0.125); pulse25 = pulseWave(0.25); pulse50 = pulseWave(0.5);
+    nextStep = ac.currentTime + 0.1;
+    timerId = setInterval(schedule, 25);
+  }
+
+  // ---- generic voices ----
+  function tone(dest, t, { wave = 'square', f0 = 440, f1 = null, dur = 0.1, vol = 0.2, attack = 0.002, slide = 'exp' } = {}) {
+    const o = ac.createOscillator(), g = ac.createGain();
+    if (wave === 'p12') o.setPeriodicWave(pulse12); else if (wave === 'p25') o.setPeriodicWave(pulse25);
+    else if (wave === 'p50') o.setPeriodicWave(pulse50); else o.type = wave;
+    o.frequency.setValueAtTime(f0, t);
+    if (f1 !== null) {
+      if (slide === 'exp') o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
+      else o.frequency.linearRampToValueAtTime(f1, t + dur);
+    }
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(dest);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+  function noise(dest, t, { dur = 0.1, vol = 0.2, type = 'bandpass', f0 = 1000, f1 = null, q = 1 } = {}) {
+    const s = ac.createBufferSource(); s.buffer = noiseBuf;
+    s.playbackRate.value = 1;
+    const f = ac.createBiquadFilter(); f.type = type; f.Q.value = q;
+    f.frequency.setValueAtTime(f0, t);
+    if (f1 !== null) f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    const g = ac.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(f); f.connect(g); g.connect(dest);
+    s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.02);
+  }
+
+  // ---- music data (A minor, original) ----
+  const ROOTS = [45, 41, 48, 43, 45, 41, 43, 40];
+  const CHORDS = [[57, 60, 64], [53, 57, 60], [55, 60, 64], [55, 59, 62], [57, 60, 64], [53, 57, 60], [55, 59, 62], [52, 56, 59]];
+  const LEAD = [ // [midi, eighths] per bar
+    [[76, 2], [81, 1], [79, 1], [76, 2], [74, 1], [76, 1]],
+    [[72, 2], [74, 1], [76, 1], [77, 2], [76, 1], [72, 1]],
+    [[67, 2], [72, 1], [74, 1], [76, 3], [79, 1]],
+    [[74, 4], [71, 2], [67, 2]],
+    [[76, 2], [81, 1], [83, 1], [84, 2], [83, 1], [81, 1]],
+    [[81, 2], [79, 1], [77, 1], [76, 2], [77, 1], [79, 1]],
+    [[79, 2], [77, 1], [76, 1], [74, 2], [71, 2]],
+    [[68, 2], [71, 2], [76, 4]],
+  ];
+  const COUNTER = [ // sparse high counter-melody for the B pass
+    [[88, 4], [86, 4]], [[84, 4], [81, 4]], [[79, 4], [84, 4]], [[83, 8]],
+    [[88, 2], [91, 2], [93, 4]], [[89, 4], [88, 4]], [[86, 4], [83, 4]], [[80, 4], [83, 4]],
+  ];
+  // flatten lead into per-16th events
+  function flatten(src) {
+    const ev = [];
+    src.forEach((bar, b) => { let p = 0; bar.forEach(([m, l]) => { ev[b * 16 + p] = [m, l * 2]; p += l * 2; }); });
+    return ev;
+  }
+  const LEAD_EV = flatten(LEAD), COUNTER_EV = flatten(COUNTER);
+  const KICK = [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0];
+  const SNARE = [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1];
+
+  function schedule() {
+    if (!ac) return;
+    while (nextStep < ac.currentTime + 0.12) {
+      if (musicOn && !muted) playStep(step, nextStep);
+      nextStep += STEP; step++;
+    }
+  }
+  function playStep(s, t) {
+    const loop = Math.floor(s / 128), i = s % 128, bar = Math.floor(i / 16), st = i % 16;
+    const intro = loop === 0 && bar < 2;
+    // bass: driving eighths with octave pops
+    if (st % 2 === 0) {
+      const r = ROOTS[bar] - 12 + (st === 6 || st === 14 ? 12 : 0);
+      tone(musicBus, t, { wave: 'triangle', f0: mtof(r + 12), dur: STEP * 1.8, vol: 0.55 });
+    }
+    // arp
+    const ch = CHORDS[bar];
+    const note = ch[[0, 1, 2, 1][st % 4]] + (st >= 8 ? 12 : 0);
+    tone(musicBus, t, { wave: 'p12', f0: mtof(note + 12), dur: STEP * 0.9, vol: intro ? 0.08 : 0.06 });
+    if (!intro) {
+      // drums
+      if (KICK[st]) tone(musicBus, t, { wave: 'sine', f0: 150, f1: 40, dur: 0.12, vol: 0.7 });
+      if (SNARE[st]) noise(musicBus, t, { dur: 0.12, vol: 0.35, type: 'highpass', f0: 1800 });
+      if (st % 2 === 0) noise(musicBus, t, { dur: 0.03, vol: 0.12, type: 'highpass', f0: 7000 });
+      // lead
+      const ev = LEAD_EV[i];
+      if (ev) {
+        const m = ev[0] + (loop % 2 === 1 ? 0 : 0);
+        tone(musicBus, t, { wave: loop % 2 ? 'p50' : 'p25', f0: mtof(m), dur: STEP * ev[1] * 0.95, vol: 0.16, attack: 0.005 });
+        // vibrato-ish shadow voice
+        tone(musicBus, t + 0.01, { wave: 'p12', f0: mtof(m) * 1.004, dur: STEP * ev[1] * 0.9, vol: 0.05 });
+      }
+      if (loop % 2 === 1) {
+        const cv = COUNTER_EV[i];
+        if (cv) tone(musicBus, t, { wave: 'triangle', f0: mtof(cv[0]), dur: STEP * cv[1] * 0.9, vol: 0.12, attack: 0.03 });
+      }
+    }
+  }
+
+  // ---- sfx ----
+  const S = {
+    jump() { const t = ac.currentTime; tone(sfxBus, t, { wave: 'p25', f0: 280, f1: 620, dur: 0.11, vol: 0.18 }); },
+    djump() {
+      const t = ac.currentTime;
+      tone(sfxBus, t, { wave: 'p25', f0: 420, f1: 980, dur: 0.12, vol: 0.16 });
+      tone(sfxBus, t + 0.04, { wave: 'sine', f0: 1400, f1: 2000, dur: 0.1, vol: 0.08 });
+      noise(sfxBus, t, { dur: 0.12, vol: 0.12, type: 'bandpass', f0: 3000, f1: 6000, q: 2 });
+    },
+    wjump() { const t = ac.currentTime; tone(sfxBus, t, { wave: 'p25', f0: 330, f1: 760, dur: 0.1, vol: 0.17 }); noise(sfxBus, t, { dur: 0.06, vol: 0.12, f0: 1500 }); },
+    dash() {
+      const t = ac.currentTime;
+      noise(sfxBus, t, { dur: 0.25, vol: 0.4, type: 'bandpass', f0: 3500, f1: 500, q: 1.5 });
+      tone(sfxBus, t, { wave: 'p12', f0: 900, f1: 180, dur: 0.18, vol: 0.14 });
+    },
+    land() { noise(sfxBus, ac.currentTime, { dur: 0.06, vol: 0.18, type: 'lowpass', f0: 900 }); },
+    die() {
+      const t = ac.currentTime;
+      tone(sfxBus, t, { wave: 'p50', f0: 520, f1: 50, dur: 0.45, vol: 0.22 });
+      noise(sfxBus, t, { dur: 0.35, vol: 0.4, type: 'lowpass', f0: 3000, f1: 200 });
+      tone(sfxBus, t + 0.05, { wave: 'p12', f0: 1200, f1: 300, dur: 0.2, vol: 0.08 });
+    },
+    respawn() { const t = ac.currentTime; [0, 1, 2].forEach(i => tone(sfxBus, t + i * 0.04, { wave: 'p25', f0: mtof(69 + i * 7), dur: 0.08, vol: 0.08 })); },
+    crystal() {
+      const t = ac.currentTime;
+      [88, 95, 100, 107].forEach((m, i) => tone(sfxBus, t + i * 0.035, { wave: 'sine', f0: mtof(m), dur: 0.35, vol: 0.13 }));
+      noise(sfxBus, t, { dur: 0.2, vol: 0.12, type: 'highpass', f0: 6000 });
+    },
+    crumble() { noise(sfxBus, ac.currentTime, { dur: 0.18, vol: 0.22, type: 'lowpass', f0: 1200, f1: 300 }); },
+    shatter() { const t = ac.currentTime; noise(sfxBus, t, { dur: 0.15, vol: 0.25, type: 'bandpass', f0: 2500, f1: 600, q: 0.8 }); },
+    whoosh() { noise(sfxBus, ac.currentTime, { dur: 0.3, vol: 0.12, type: 'bandpass', f0: 400, f1: 1800, q: 0.7 }); },
+    grab() { tone(sfxBus, ac.currentTime, { wave: 'triangle', f0: 200, f1: 140, dur: 0.05, vol: 0.12 }); },
+    tired() { tone(sfxBus, ac.currentTime, { wave: 'p50', f0: 220, dur: 0.06, vol: 0.06 }); },
+    select() { const t = ac.currentTime; tone(sfxBus, t, { wave: 'p25', f0: 660, dur: 0.06, vol: 0.12 }); tone(sfxBus, t + 0.06, { wave: 'p25', f0: 990, dur: 0.1, vol: 0.12 }); },
+    win() {
+      const t = ac.currentTime;
+      [69, 72, 76, 81, 84, 88].forEach((m, i) => tone(sfxBus, t + i * 0.09, { wave: 'p25', f0: mtof(m), dur: 0.5, vol: 0.14 }));
+      [57, 64, 69].forEach((m, i) => tone(sfxBus, t + 0.55, { wave: 'triangle', f0: mtof(m), dur: 1.4, vol: 0.2 }));
+    },
+  };
+  return {
+    init,
+    play(name) { if (ac && !muted && S[name]) { try { S[name](); } catch (e) { } } },
+    toggleMute() { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.8; return muted; },
+    get muted() { return muted; },
+  };
+})();
+
+// ============================================================
+//  MAP — 10 connected screens (40x23 tiles each)
+//  # rock   ^ v < > spikes   C crumble   * dash crystal
+//  H horizontal platform   V vertical platform   | platform stopper
+//  P spawn   g glowing ice   S summit
+// ============================================================
+const ROOM_DEFS = [
+{ name: 'Foothold', rx: 0, ry: 0, wind: 0, map: [
+"########################################",
+"########################################",
+"####.....###########.....###############",
+"###.......#########.......##############",
+"##.........#######.........#############",
+"##...........###............############",
+"##.......................g.......#######",
+"##...................................###",
+"##......................................",
+"##......................................",
+"##......................................",
+"##..............................########",
+"##..............................########",
+"##..............................########",
+"##..............................########",
+"##..............................########",
+"##..............................########",
+"##..............................########",
+"##..P...........................########",
+"#######....#####.......##..CC..#########",
+"#######....#####.......##......#########",
+"#######....#####.......##......#########",
+"#######^^^^#####^^^^^^^##^^^^^^#########"]},
+{ name: 'Crumbling Ledge', rx: 1, ry: 0, wind: 0, map: [
+"###########################.....########",
+"###########################.....########",
+"###########################>....########",
+"###########################>....########",
+"###########################>....########",
+"###########################.....########",
+"###########################....<########",
+"###########################....<########",
+"...........vvvv...vvvv..........########",
+"................................########",
+"..P.............................########",
+"#####................CCC........########",
+"#####...CCC.................*...########",
+"#####..........CCC................######",
+"#####.............................######",
+"#####.............................######",
+"#####.............................######",
+"#####.............................######",
+"#####.............................######",
+"#####.............................######",
+"#####.............................######",
+"#####.............................######",
+"#####^^^^^^^^^^^^^^^^^^^^^^^^^^^^^######"]},
+{ name: 'The Lift', rx: 1, ry: -1, wind: 0, map: [
+"##.....#################################",
+"##.....#################################",
+"##..|..###########.........#############",
+"##.....#########...............#########",
+"#>.....<######....................######",
+"#>.....<####.......................#####",
+"#>.....<##..........g...............####",
+"#.......#...........................####",
+"#...................................####",
+"#...................................####",
+"#...................................####",
+"#...................................####",
+"#...................................####",
+"#...................................####",
+"#...................................####",
+"#...................................####",
+"#.......|..H............|...........####",
+"#...................................####",
+"#..V................................####",
+"#...|...............######..........####",
+"#^^^^^^^^^^^^^^^^^^^######.......P..####",
+"###########################.....########",
+"###########################.....########"]},
+{ name: 'Crystal Bridge', rx: 1, ry: -2, wind: 10, map: [
+"########################################",
+"########################################",
+"########################################",
+"########################################",
+"########################################",
+"########################################",
+"########################################",
+"####......##############################",
+"###........#############################",
+"##..........############################",
+"#............vvvvvvvvvvvvvvvvvvvvvvv####",
+"#...................................####",
+"#...................................####",
+"#.......................................",
+"#.......................*...............",
+"#................*.............*........",
+"#.......................................",
+"#.......................................",
+"#..................................#####",
+"#.........P........................#####",
+"#......#####.......................#####",
+"##.....#####^^^^^^^^^^^^^^^^^^^^^^^#####",
+"##.....#################################"]},
+{ name: 'Brittle Spire', rx: 2, ry: -2, wind: 0, map: [
+"#################################......#",
+"#################################.....<#",
+"#################################.....<#",
+"##########........###########..........#",
+"#########..........vvvvvvvvvv..........#",
+"########...............................#",
+"#######................................#",
+"#######................................#",
+"#######.....CC........#####............#",
+"#######.....CC........#####............#",
+"#######.....CC........................<#",
+"#######.....CC........................<#",
+"#######.....CC........................<#",
+"............CC........................<#",
+"............CC.........................#",
+"............CC.........................#",
+"............CC.........................#",
+"..P.........CC.........................#",
+"#####..................................#",
+"#####..................................#",
+"#####..................................#",
+"#####^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^#",
+"########################################"]},
+{ name: 'Drifting Stones', rx: 2, ry: -3, wind: 22, map: [
+"##......################################",
+"##......################################",
+"##......#######.........################",
+"#.........####............##############",
+"#...........................############",
+"#.............|...............##########",
+"#..............................#########",
+"#.......*......................#########",
+"#>.....................|.......#########",
+"#>.............................#########",
+"#>.............................#########",
+"#>.............................#########",
+"#>.............................#########",
+"#>.............................#########",
+"#>.............................#########",
+"#>.............................#########",
+"#>.............................#########",
+"#>...........V.................#########",
+"#>............|.......V.......P#########",
+"#>..........................#####......#",
+"#>.....................|....#####......#",
+"#^^^^^^^^^^^^^^^^^^^^^^^^^^^#####......#",
+"#################################......#"]},
+{ name: 'Gale Corridor', rx: 2, ry: -4, wind: -34, map: [
+"########################################",
+"########################################",
+"########################################",
+"########################################",
+"########################################",
+"########################################",
+"########################################",
+"#...........############################",
+"#............vvvvvvvvvvvvvvvvvvvvvvv####",
+"#.......................................",
+"#.......................................",
+"#........................*..............",
+"#.......................................",
+"#.....................CC................",
+"#.......................................",
+"#...............CC..........CC......####",
+"#...................................####",
+"#...................................####",
+"#.........P..^^^^^^^^^^^^^^^^^^^^^^^####",
+"##......################################",
+"##......################################",
+"##......################################",
+"##......################################"]},
+{ name: 'Needle Pillar', rx: 3, ry: -4, wind: 0, map: [
+"#################################.....##",
+"#################################.....##",
+"##########################vvvvvvv.....##",
+"######################................##",
+"#####################.................##",
+"###################...................##",
+"####################....##...........<##",
+"#################......<##...........<##",
+"################.......<##...........<##",
+"........................##.....*......##",
+"........................##............##",
+"........................##............##",
+"........................##............##",
+".....|H.................##............##",
+"..P....................<##............##",
+"#####..................<##............##",
+"#####..................<##............##",
+"#####...................##............##",
+"#####...................##............##",
+"#####...................##............##",
+"#####...................##............##",
+"#####^^^^^^^^^^^^^^^^^^^##^^^^^^^^^^^^##",
+"########################################"]},
+{ name: 'Starlit Chain', rx: 3, ry: -5, wind: 30, map: [
+"###.....################################",
+"###.....################################",
+"##>.....<###############################",
+"#.........##############################",
+"#............###########################",
+"#...............########################",
+"#.........*.......######################",
+"#....................###################",
+"#.....^^^^.............#################",
+"#.....####...............###############",
+"#.....vvvv......*...........############",
+"#............................###########",
+"#..............................#########",
+"#.................................######",
+"#..................................#####",
+"#.....................*..............###",
+"#.....................................##",
+"#.....................................##",
+"#.............................P.......##",
+"#...........................#####.....##",
+"#...........................#####.....##",
+"#^^^^^^^^^^^^^^^^^^^^^^^^^^^#####.....##",
+"#################################.....##"]},
+{ name: 'Summit', rx: 3, ry: -6, wind: -26, map: [
+"........................................",
+"........................................",
+"........................................",
+"........................................",
+"...................................S....",
+"..................................###...",
+"................................^#####..",
+"...............................^#######.",
+"...............................#########",
+"..............................##########",
+".....................|H.......##########",
+".............................<##########",
+".............................<##########",
+"...................CC........<##########",
+".............................<##########",
+".............................<##########",
+"..............CC.............<##########",
+".............................<##########",
+"..........P..................<##########",
+"###.....#####................<##########",
+"###.....#####................<##########",
+"###.....#####^^^^^^^^^^^^^^^^###########",
+"###.....################################"]},
+];
+
+// ============================================================
+//  WORLD
+// ============================================================
+const rooms = ROOM_DEFS.map((d, i) => {
+  const r = { idx: i, name: d.name, rx: d.rx, ry: d.ry, wind: d.wind, tiles: [], stop: new Set(),
+    crystalsDef: [], platformsDef: [], glows: [], goal: null, spawn: { x: 16, y: 100 }, crumbleIdx: [] };
+  d.map.forEach((row, ty) => {
+    const line = row.split('');
+    line.forEach((ch, tx) => {
+      if (ch === 'P') { r.spawn = { x: tx * T + 1, y: (ty + 1) * T - 10 }; line[tx] = '.'; }
+      else if (ch === '*') { r.crystalsDef.push({ x: tx * T + 4, y: ty * T + 4 }); line[tx] = '.'; }
+      else if (ch === 'H' || ch === 'V') { r.platformsDef.push({ x: tx * T, y: ty * T, axis: ch === 'H' ? 'h' : 'v' }); line[tx] = '.'; }
+      else if (ch === '|') { r.stop.add(ty * COLS + tx); line[tx] = '.'; }
+      else if (ch === 'g') { r.glows.push({ x: tx * T + 4, y: ty * T + 4 }); line[tx] = '.'; }
+      else if (ch === 'S') { r.goal = { x: tx * T, y: ty * T }; line[tx] = '.'; }
+      else if (ch === 'C') r.crumbleIdx.push(ty * COLS + tx);
+    });
+    r.tiles.push(line);
+  });
+  return r;
+});
+const roomMap = new Map(rooms.map(r => [r.rx + ',' + r.ry, r]));
+const neighbor = (r, dx, dy) => roomMap.get((r.rx + dx) + ',' + (r.ry + dy)) || null;
+
+// live state of the current room's dynamic things
+let crumbles = new Map(); // idx -> {state:'solid'|'shake'|'gone', t}
+let crystals = [], platforms = [];
+
+function resetRoomState(r) {
+  crumbles = new Map();
+  r.crumbleIdx.forEach(i => crumbles.set(i, { state: 'solid', t: 0 }));
+  crystals = r.crystalsDef.map(c => ({ x: c.x, y: c.y, active: true, t: 0 }));
+  platforms = r.platformsDef.map(p => ({ x: p.x, y: p.y, w: 24, axis: p.axis, dir: p.axis === 'h' ? 1 : -1,
+    rem: 0, speed: p.axis === 'h' ? 28 : 26, vx: 0, vy: 0 }));
+}
+
+function tileAt(r, tx, ty) {
+  if (tx >= 0 && tx < COLS && ty >= 0 && ty < ROWS) return r.tiles[ty][tx];
+  const dx = tx < 0 ? -1 : tx >= COLS ? 1 : 0, dy = ty < 0 ? -1 : ty >= ROWS ? 1 : 0;
+  const n = neighbor(r, dx, dy);
+  if (n) {
+    const ntx = tx - dx * COLS, nty = ty - dy * ROWS;
+    if (ntx >= 0 && ntx < COLS && nty >= 0 && nty < ROWS) return n.tiles[nty][ntx];
+    return '#';
+  }
+  return dy > 0 && dx === 0 ? '.' : '#';
+}
+function solidTile(r, tx, ty) {
+  const ch = tileAt(r, tx, ty);
+  if (ch === '#') return true;
+  if (ch === 'C') {
+    if (tx < 0 || tx >= COLS || ty < 0 || ty >= ROWS) return true;
+    const c = crumbles.get(ty * COLS + tx);
+    return !c || c.state !== 'gone';
+  }
+  return false;
+}
+function solidAt(x, y, w, h) {
+  const r = G.room;
+  const x0 = Math.floor(x / T), x1 = Math.floor((x + w - 1) / T);
+  const y0 = Math.floor(y / T), y1 = Math.floor((y + h - 1) / T);
+  for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) if (solidTile(r, tx, ty)) return true;
+  return false;
+}
+function platformBelow(x, y, w, h) {
+  for (const p of platforms) if (y + h === p.y && x < p.x + p.w && x + w > p.x) return p;
+  return null;
+}
+
+// ============================================================
+//  GAME STATE
+// ============================================================
+const G = {
+  state: 'title', room: rooms[0], time: 0, deaths: 0, t: 0,
+  shake: 0, freeze: 0, dead: false, deadT: 0, trans: null, wind: 0, visWind: 10,
+  particles: [], after: [], visited: new Set([0]), best: null, winT: 0, flash: 0, paused: false,
+};
+try { const b = localStorage.getItem('nightAscentBest'); if (b) G.best = JSON.parse(b); } catch (e) { }
+
+function addShake(a) { G.shake = Math.max(G.shake, a); }
+function burst(x, y, n, cols, spd = 60, life = 0.6, opts = {}) {
+  for (let i = 0; i < n; i++) {
+    const a = opts.angle !== undefined ? opts.angle + rand(-opts.spread, opts.spread) : rand(0, Math.PI * 2);
+    const s = rand(spd * 0.3, spd);
+    G.particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(life * 0.5, life), max: life,
+      col: cols[(Math.random() * cols.length) | 0], size: opts.size || (Math.random() < 0.3 ? 2 : 1),
+      grav: opts.grav !== undefined ? opts.grav : 80, drag: opts.drag || 2, glow: !!opts.glow });
+  }
+}
+
+// ============================================================
+//  PLAYER
+// ============================================================
+const P = {
+  MAXRUN: 90, RUNACC: 1000, RUNRED: 400, AIRMULT: 0.65, GRAV: 900, MAXFALL: 160, FASTFALL: 240,
+  JUMP: -105, JUMPH: 40, VARJUMP: 0.2, HALFGRAV: 40, DASH: 240, ENDDASH: 160, DASHTIME: 0.15,
+  WALLJUMPH: 130, CLIMBUP: -45, CLIMBDOWN: 80, STAMINA: 150, CLIMBUPCOST: 100 / 2.2, CLIMBSTILL: 10,
+  CLIMBJUMPCOST: 27.5, WALLSLIDE: 40, COYOTE: 0.13, BUFFER: 0.15,
+};
+const pl = {
+  x: 0, y: 0, w: 6, h: 10, rx: 0, ry: 0, vx: 0, vy: 0, facing: 1,
+  dashes: 1, airJumps: 1, stamina: P.STAMINA, onGround: false, wasGround: false,
+  coyote: 0, jumpBuf: 0, dashBuf: 0, varT: 0, varSpd: 0, dashT: 0, dashCd: 0, dashDir: { x: 1, y: 0 },
+  climbing: false, forceT: 0, forceDir: 0, afterT: 0, sx: 1, sy: 1, runT: 0, scarf: [], refillFlash: 0, tiredT: 0,
+  ridingPlat: null, lastPlat: null, lastPlatT: 0,
+};
+function spawnPlayer(pos) {
+  Object.assign(pl, { x: pos.x, y: pos.y, rx: 0, ry: 0, vx: 0, vy: 0, dashes: 1, airJumps: 1, stamina: P.STAMINA,
+    coyote: 0, jumpBuf: 0, dashBuf: 0, varT: 0, dashT: 0, dashCd: 0, climbing: false, forceT: 0, sx: 1, sy: 1 });
+  pl.scarf = [];
+  for (let i = 0; i < 9; i++) pl.scarf.push({ x: pl.x + 3 - pl.facing * i * 2, y: pl.y + 4 });
+}
+
+function moveX(amt) {
+  pl.rx += amt;
+  let m = Math.round(pl.rx);
+  if (!m) return false;
+  pl.rx -= m;
+  const s = sign(m);
+  while (m) {
+    if (!solidAt(pl.x + s, pl.y, pl.w, pl.h)) { pl.x += s; m -= s; continue; }
+    // dash corner correction: hop up small ledges while dashing sideways
+    if (pl.dashT > 0 && pl.dashDir.y <= 0) {
+      let ok = false;
+      for (let i = 1; i <= 4; i++) if (!solidAt(pl.x + s, pl.y - i, pl.w, pl.h)) { pl.y -= i; pl.x += s; m -= s; ok = true; break; }
+      if (ok) continue;
+    }
+    pl.vx = 0; pl.rx = 0;
+    return true;
+  }
+  return false;
+}
+function moveY(amt) {
+  pl.ry += amt;
+  let m = Math.round(pl.ry);
+  if (!m) return false;
+  pl.ry -= m;
+  const s = sign(m);
+  while (m) {
+    const blocked = solidAt(pl.x, pl.y + s, pl.w, pl.h) || (s > 0 && platformBelow(pl.x, pl.y, pl.w, pl.h));
+    if (!blocked) { pl.y += s; m -= s; continue; }
+    if (s < 0) { // ceiling corner correction
+      const pref = sign(pl.vx) || pl.facing;
+      let ok = false;
+      for (let i = 1; i <= 4 && !ok; i++) for (const d of [pref, -pref]) {
+        if (!solidAt(pl.x + d * i, pl.y - 1, pl.w, pl.h) && !solidAt(pl.x + d * i, pl.y, pl.w, pl.h)) { pl.x += d * i; ok = true; break; }
+      }
+      if (ok) continue;
+    }
+    if (s > 0 && pl.vy > 60) { pl.sx = 1.35; pl.sy = 0.7; Audio.play('land'); burst(pl.x + 3, pl.y + pl.h, 5, ['#d8e4ff', '#9fb4dd'], 30, 0.4, { angle: -Math.PI / 2, spread: 1.3, grav: 60 }); }
+    pl.vy = 0; pl.ry = 0;
+    return true;
+  }
+  return false;
+}
+function wallDist(dir, dist) { for (let d = 1; d <= dist; d++) if (solidAt(pl.x + dir * d, pl.y, pl.w, pl.h)) return true; return false; }
+
+function killPlayer() {
+  if (G.dead) return;
+  G.dead = true; G.deadT = 0.3; G.deaths++;
+  addShake(5);
+  Audio.play('die');
+  const cx = pl.x + 3, cy = pl.y + 5;
+  burst(cx, cy, 30, [scarfColor(), '#ffffff', '#ffd9e0'], 120, 0.7, { grav: 0, drag: 4, size: 2, glow: true });
+  for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2; G.particles.push({ x: cx, y: cy, vx: Math.cos(a) * 90, vy: Math.sin(a) * 90, life: 0.4, max: 0.4, col: '#ffffff', size: 3, grav: 0, drag: 5, glow: true }); }
+}
+function scarfColor() {
+  if (pl.refillFlash > 0) return '#ffffff';
+  if (pl.dashes > 0) return pl.airJumps > 0 ? '#ff4d5e' : '#ff8a3d';
+  return '#5ec8ff';
+}
+
+function startTransition(dx, dy) {
+  const nr = neighbor(G.room, dx, dy);
+  if (!nr) return false;
+  pl.x -= dx * W; pl.y -= dy * H;
+  if (dy < 0) pl.vy = Math.min(pl.vy, -280);
+  pl.dashes = 1; pl.airJumps = 1; pl.stamina = P.STAMINA; pl.dashT = 0;
+  for (const s of pl.scarf) { s.x -= dx * W; s.y -= dy * H; }
+  G.trans = { from: G.room, to: nr, dx, dy, t: 0, dur: 0.38 };
+  G.particles.length = 0; G.after.length = 0;
+  Audio.play('whoosh');
+  return true;
+}
+
+function updatePlayer(dt) {
+  const ix = (held('right') ? 1 : 0) - (held('left') ? 1 : 0);
+  const iy = (held('down') ? 1 : 0) - (held('up') ? 1 : 0);
+  const jumpHeld = held('jump'), grab = held('grab');
+  if (pressedQ.jump) { pl.jumpBuf = P.BUFFER; pressedQ.jump = 0; }
+  if (pressedQ.dash) { pl.dashBuf = 0.08; pressedQ.dash = 0; }
+
+  // --- riding platforms (platforms already moved & carried us) ---
+  pl.onGround = solidAt(pl.x, pl.y + 1, pl.w, pl.h) || !!platformBelow(pl.x, pl.y, pl.w, pl.h);
+  const plat = platformBelow(pl.x, pl.y, pl.w, pl.h);
+  if (plat) { pl.lastPlat = plat; pl.lastPlatT = 0.1; } else pl.lastPlatT -= dt;
+  if (pl.onGround) {
+    pl.coyote = P.COYOTE; pl.airJumps = 1;
+    if (pl.dashT <= 0 && pl.dashCd <= 0) {
+      if (pl.dashes < 1) { pl.refillFlash = 0.08; }
+      pl.dashes = 1;
+    }
+    pl.stamina = P.STAMINA;
+  } else pl.coyote -= dt;
+  pl.jumpBuf -= dt; pl.dashBuf -= dt; pl.dashCd -= dt; pl.forceT -= dt; pl.varT -= dt; pl.refillFlash -= dt;
+
+  // --- dash start ---
+  if (pl.dashBuf > 0 && pl.dashes > 0 && pl.dashCd <= 0) {
+    pl.dashBuf = 0; pl.dashes--; pl.dashT = P.DASHTIME; pl.dashCd = 0.2; pl.climbing = false; pl.varT = 0;
+    let dx = ix, dy = iy;
+    if (!dx && !dy) dx = pl.facing;
+    const len = Math.hypot(dx, dy);
+    pl.dashDir = { x: dx / len, y: dy / len };
+    if (dx) pl.facing = dx;
+    pl.vx = pl.dashDir.x * P.DASH; pl.vy = pl.dashDir.y * P.DASH;
+    G.freeze = 0.05; addShake(2.5);
+    Audio.play('dash');
+    burst(pl.x + 3, pl.y + 5, 10, ['#5ec8ff', '#bfeaff', '#ffffff'], 70, 0.45, { angle: Math.atan2(-pl.dashDir.y, -pl.dashDir.x), spread: 0.8, grav: 0, glow: true });
+    pl.afterT = 0;
+  }
+
+  if (pl.dashT > 0) {
+    pl.dashT -= dt;
+    pl.vx = pl.dashDir.x * P.DASH; pl.vy = pl.dashDir.y * P.DASH;
+    pl.afterT -= dt;
+    if (pl.afterT <= 0) { pl.afterT = 0.025; G.after.push({ x: pl.x, y: pl.y, f: pl.facing, life: 0.3 }); }
+    if (Math.random() < 0.8) G.particles.push({ x: pl.x + rand(0, 6), y: pl.y + rand(0, 10), vx: 0, vy: 0, life: 0.35, max: 0.35, col: '#9fe0ff', size: 1, grav: -10, drag: 1, glow: true });
+    if (pl.dashT <= 0) {
+      pl.vx = pl.dashDir.x * P.ENDDASH; pl.vy = pl.dashDir.y * P.ENDDASH;
+      if (pl.vy < 0) pl.vy *= 0.75;
+    }
+    // jump out of a grounded dash keeps momentum
+    if (pl.jumpBuf > 0 && pl.coyote > 0) { pl.dashT = 0; doJump(ix); }
+  } else {
+    // --- climbing ---
+    const wallF = solidAt(pl.x + pl.facing, pl.y, pl.w, pl.h);
+    if (!pl.climbing && grab && pl.stamina > 0 && !(pl.varT > 0 && pl.vy < 0)) {
+      if (wallF) pl.climbing = true;
+      else if (ix && solidAt(pl.x + ix, pl.y, pl.w, pl.h)) { pl.facing = ix; pl.climbing = true; }
+      if (pl.climbing) { Audio.play('grab'); pl.vx = 0; pl.vy = Math.max(0, pl.vy) * 0.2; }
+    }
+    if (pl.climbing && (!grab || pl.stamina <= 0 || !solidAt(pl.x + pl.facing, pl.y, pl.w, pl.h))) pl.climbing = false;
+
+    if (pl.climbing) {
+      pl.vx = 0;
+      if (iy < 0) {
+        // climb hop over the top edge
+        if (!solidAt(pl.x + pl.facing, pl.y - 1, pl.w, 4)) {
+          pl.climbing = false; pl.vy = -120; pl.vx = pl.facing * 70; pl.forceT = 0.14; pl.forceDir = pl.facing;
+        } else { pl.vy = P.CLIMBUP; pl.stamina -= P.CLIMBUPCOST * dt; }
+      } else if (iy > 0) { pl.vy = P.CLIMBDOWN; }
+      else { pl.vy = 0; pl.stamina -= P.CLIMBSTILL * dt; }
+      if (pl.stamina < 25) { pl.tiredT -= dt; if (pl.tiredT <= 0) { pl.tiredT = 0.25; Audio.play('tired'); } }
+    } else {
+      const mx = pl.forceT > 0 ? pl.forceDir : ix;
+      if (mx) pl.facing = mx;
+      const mult = pl.onGround ? 1 : P.AIRMULT;
+      if (Math.abs(pl.vx) > P.MAXRUN && sign(pl.vx) === mx) pl.vx = approach(pl.vx, P.MAXRUN * mx, P.RUNRED * mult * dt);
+      else pl.vx = approach(pl.vx, P.MAXRUN * mx, P.RUNACC * mult * dt);
+      // gravity
+      let maxFall = (iy > 0 && !pl.onGround) ? P.FASTFALL : P.MAXFALL;
+      if (!pl.onGround && pl.vy > 0 && ix && solidAt(pl.x + ix, pl.y, pl.w, pl.h)) {
+        maxFall = P.WALLSLIDE;
+        if (Math.random() < 0.3) G.particles.push({ x: pl.x + (ix > 0 ? 6 : 0), y: pl.y + rand(2, 10), vx: -ix * 10, vy: 10, life: 0.3, max: 0.3, col: '#dfe8ff', size: 1, grav: 40, drag: 2 });
+      }
+      const g = (Math.abs(pl.vy) < P.HALFGRAV && jumpHeld) ? P.GRAV * 0.5 : P.GRAV;
+      if (!pl.onGround) pl.vy = approach(pl.vy, maxFall, g * dt);
+      if (pl.varT > 0) { if (jumpHeld) pl.vy = Math.min(pl.vy, pl.varSpd); else pl.varT = 0; }
+    }
+
+    // --- jumps ---
+    if (pl.jumpBuf > 0) {
+      if (pl.climbing) {
+        if (ix === -pl.facing) wallJump(-pl.facing);
+        else { // climb jump
+          pl.jumpBuf = 0; pl.climbing = false; pl.vy = P.JUMP; pl.varT = P.VARJUMP; pl.varSpd = P.JUMP;
+          pl.stamina -= P.CLIMBJUMPCOST; Audio.play('jump'); pl.sx = 0.7; pl.sy = 1.35;
+        }
+      } else if (pl.coyote > 0) doJump(ix);
+      else if (wallDist(1, 3)) wallJump(-1);
+      else if (wallDist(-1, 3)) wallJump(1);
+      else if (pl.airJumps > 0) {
+        pl.jumpBuf = 0; pl.airJumps--; pl.vy = P.JUMP; pl.varT = P.VARJUMP; pl.varSpd = P.JUMP;
+        if (ix) pl.vx = Math.abs(pl.vx) > P.MAXRUN && sign(pl.vx) === ix ? pl.vx : ix * P.MAXRUN;
+        Audio.play('djump'); pl.sx = 0.65; pl.sy = 1.4;
+        for (let i = 0; i < 10; i++) { const a = Math.PI * (0.15 + 0.7 * i / 9); G.particles.push({ x: pl.x + 3, y: pl.y + 10, vx: Math.cos(a) * 50, vy: Math.sin(a) * 25, life: 0.35, max: 0.35, col: i % 2 ? '#ffffff' : '#c8dcff', size: 1, grav: 0, drag: 4, glow: true }); }
+      }
+    }
+  }
+
+  // --- wind ---
+  if (!pl.climbing && pl.dashT <= 0 && G.wind) moveX(G.wind * dt * (pl.onGround ? 0.25 : 1));
+
+  // --- integrate ---
+  if (moveX(pl.vx * dt) && pl.dashT > 0 && pl.dashDir.y === 0) pl.dashT = Math.min(pl.dashT, 0.02);
+  moveY(pl.vy * dt);
+
+  // running dust & animation
+  if (pl.onGround && Math.abs(pl.vx) > 20) { pl.runT += dt * Math.abs(pl.vx) / 9; if (Math.random() < 0.08) burst(pl.x + 3, pl.y + 10, 1, ['#cdd8f0'], 15, 0.3, { angle: -Math.PI / 2, spread: 1, grav: 30 }); }
+  else pl.runT = 0;
+  pl.sx = approach(pl.sx, 1, dt * 4); pl.sy = approach(pl.sy, 1, dt * 4);
+
+  updateScarf(dt);
+  checkInteractions();
+
+  // --- screen edges ---
+  const cx = pl.x + pl.w / 2, cy = pl.y + pl.h / 2;
+  if (cx < 0) { if (!startTransition(-1, 0)) { pl.x = -2; } }
+  else if (cx >= W) { if (!startTransition(1, 0)) { pl.x = W - pl.w + 2; } }
+  else if (cy < 0) { if (!startTransition(0, -1)) { pl.y = 0; pl.vy = Math.max(0, pl.vy); } }
+  else if (cy > H) {
+    const n = neighbor(G.room, 0, 1);
+    if (!n || !startTransition(0, 1)) { if (pl.y > H + 4) killPlayer(); }
+  }
+}
+
+function doJump(ix) {
+  pl.jumpBuf = 0; pl.coyote = 0;
+  pl.vy = P.JUMP; pl.vx += ix * P.JUMPH; pl.varT = P.VARJUMP; pl.varSpd = P.JUMP;
+  if (pl.lastPlatT > 0 && pl.lastPlat) { pl.vx += pl.lastPlat.vx; pl.vy += Math.min(0, pl.lastPlat.vy); pl.varSpd = pl.vy; }
+  pl.sx = 0.7; pl.sy = 1.35;
+  Audio.play('jump');
+  burst(pl.x + 3, pl.y + 10, 6, ['#e6eeff', '#a9bde6'], 35, 0.4, { angle: -Math.PI / 2, spread: 1.4, grav: 50 });
+}
+function wallJump(dir) {
+  pl.jumpBuf = 0; pl.climbing = false;
+  pl.vx = dir * P.WALLJUMPH; pl.vy = P.JUMP; pl.varT = P.VARJUMP; pl.varSpd = P.JUMP;
+  pl.forceT = 0.16; pl.forceDir = dir; pl.facing = dir;
+  pl.sx = 0.7; pl.sy = 1.3;
+  Audio.play('wjump');
+  burst(pl.x + (dir > 0 ? 0 : 6), pl.y + 6, 6, ['#e6eeff', '#a9bde6'], 40, 0.4, { angle: dir > 0 ? 0 : Math.PI, spread: 1, grav: 40 });
+}
+
+function updateScarf(dt) {
+  const ax = pl.x + 3 - pl.facing * 1, ay = pl.y + (pl.climbing ? 4 : 4) + (pl.sy < 1 ? 1 : 0);
+  const s = pl.scarf;
+  s[0].x = ax; s[0].y = ay;
+  for (let i = 1; i < s.length; i++) {
+    const n = s[i], p = s[i - 1];
+    n.x += (-pl.facing * 14 + G.visWind * 0.5) * dt + Math.sin(G.t * 9 + i * 0.9) * 3 * dt * i * 0.4;
+    n.y += (18 + Math.sin(G.t * 6 + i) * 6) * dt;
+    const dx = n.x - p.x, dy = n.y - p.y, d = Math.hypot(dx, dy), L = 1.6;
+    if (d > L) { n.x = p.x + dx / d * L; n.y = p.y + dy / d * L; }
+  }
+}
+
+function checkInteractions() {
+  const r = G.room;
+  // spikes
+  const x0 = Math.floor(pl.x / T), x1 = Math.floor((pl.x + pl.w - 1) / T);
+  const y0 = Math.floor(pl.y / T), y1 = Math.floor((pl.y + pl.h - 1) / T);
+  for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
+    const ch = tileAt(r, tx, ty), bx = tx * T, by = ty * T;
+    let hit = false;
+    if (ch === '^') hit = pl.vy >= 0 && overlap(pl.x, pl.y, pl.w, pl.h, bx + 2, by + 6, 4, 2);
+    else if (ch === 'v') hit = pl.vy <= 0 && overlap(pl.x, pl.y, pl.w, pl.h, bx + 2, by, 4, 2);
+    else if (ch === '>') hit = pl.vx <= 0 && overlap(pl.x, pl.y, pl.w, pl.h, bx, by + 2, 2, 4);
+    else if (ch === '<') hit = pl.vx >= 0 && overlap(pl.x, pl.y, pl.w, pl.h, bx + 6, by + 2, 2, 4);
+    if (hit) { killPlayer(); return; }
+  }
+  // crumble triggers (standing on, clinging to, bumping)
+  for (const [i, c] of crumbles) {
+    if (c.state !== 'solid') continue;
+    const bx = (i % COLS) * T, by = Math.floor(i / COLS) * T;
+    if (overlap(pl.x - 1, pl.y - 1, pl.w + 2, pl.h + 2, bx, by, T, T)) {
+      const standing = pl.y + pl.h === by && pl.x < bx + T && pl.x + pl.w > bx;
+      const clinging = pl.climbing && pl.y < by + T && pl.y + pl.h > by;
+      const bonk = pl.y === by + T && pl.vy <= 0;
+      if (standing || clinging || bonk || pl.dashT > 0) { c.state = 'shake'; c.t = 0.6; Audio.play('crumble'); }
+    }
+  }
+  // crystals
+  for (const c of crystals) {
+    if (!c.active) continue;
+    if (pl.dashes < 1 && overlap(pl.x, pl.y, pl.w, pl.h, c.x - 5, c.y - 6, 10, 12)) {
+      c.active = false; c.t = 1.5; pl.dashes = 1; pl.stamina = P.STAMINA; pl.refillFlash = 0.12;
+      G.freeze = 0.05; addShake(2); Audio.play('crystal');
+      burst(c.x, c.y, 18, ['#7dfcff', '#c4fff4', '#ffffff', '#59d6ff'], 90, 0.6, { grav: 20, drag: 3, glow: true });
+    }
+  }
+  // summit
+  if (r.goal && overlap(pl.x, pl.y, pl.w, pl.h, r.goal.x - 4, r.goal.y - 8, 16, 16)) winGame();
+}
+
+function updateWorld(dt) {
+  // platforms (move in whole pixels, carry riders)
+  for (const p of platforms) {
+    const riding = pl.y + pl.h === p.y && pl.x < p.x + p.w && pl.x + pl.w > p.x && !G.dead && pl.dashT <= 0;
+    p.rem += p.speed * dt * p.dir;
+    let m = Math.round(p.rem); p.rem -= m;
+    const ox = p.x, oy = p.y;
+    while (m) {
+      const s = sign(m);
+      const nx = p.x + (p.axis === 'h' ? s : 0), ny = p.y + (p.axis === 'v' ? s : 0);
+      if (platBlocked(nx, ny, p.w)) { p.dir *= -1; p.rem = 0; break; }
+      p.x = nx; p.y = ny; m -= s;
+    }
+    p.vx = (p.x - ox) / dt; p.vy = (p.y - oy) / dt;
+    if (riding) {
+      if (p.x !== ox) { const sv = pl.rx; pl.rx = 0; moveX(p.x - ox); pl.rx = sv; }
+      if (p.y !== oy) { const sv = pl.ry; pl.ry = 0; if (p.y < oy) moveY(p.y - oy); else { pl.y += p.y - oy; if (solidAt(pl.x, pl.y, pl.w, pl.h)) pl.y -= p.y - oy; } pl.ry = sv; }
+    }
+  }
+  // crumbles
+  for (const [i, c] of crumbles) {
+    const bx = (i % COLS) * T, by = Math.floor(i / COLS) * T;
+    if (c.state === 'shake') {
+      c.t -= dt;
+      if (c.t <= 0) { c.state = 'gone'; c.t = 1.6; burst(bx + 4, by + 4, 8, ['#6b5d73', '#8e8296', '#d6dcf0'], 40, 0.7, { grav: 200, size: 2 }); }
+    } else if (c.state === 'gone') {
+      c.t -= dt;
+      if (c.t <= 0 && !overlap(pl.x, pl.y, pl.w, pl.h, bx, by, T, T)) { c.state = 'solid'; burst(bx + 4, by + 4, 5, ['#d6dcf0', '#ffffff'], 20, 0.4, { grav: 0 }); }
+    }
+  }
+  for (const c of crystals) if (!c.active) { c.t -= dt; if (c.t <= 0) { c.active = true; burst(c.x, c.y, 8, ['#7dfcff', '#ffffff'], 25, 0.5, { grav: 0, glow: true }); } }
+}
+function platBlocked(x, y, w) {
+  const r = G.room;
+  if (x < 0 || x + w > W || y < 0 || y + 8 > H) return true;
+  const x0 = Math.floor(x / T), x1 = Math.floor((x + w - 1) / T), y0 = Math.floor(y / T), y1 = Math.floor((y + 7) / T);
+  for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
+    if (r.stop.has(ty * COLS + tx)) return true;
+    if (solidTile(r, tx, ty)) return true;
+  }
+  return false;
+}
+
+// ============================================================
+//  RENDER — backgrounds & tiles (pre-rendered pixel art)
+// ============================================================
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + 0.5) / 16);
+const dith = (x, y) => BAYER[(y & 3) * 4 + (x & 3)];
+function mk(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g.imageSmoothingEnabled = false; return [c, g]; }
+function hex(c) { return [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)]; }
+function putPx(img, w, x, y, rgb, a = 255) { const i = (y * w + x) * 4; img.data[i] = rgb[0]; img.data[i + 1] = rgb[1]; img.data[i + 2] = rgb[2]; img.data[i + 3] = a; }
+
+// ---- sky ----
+const [skyC, skyG] = mk(W, H);
+(() => {
+  const img = skyG.createImageData(W, H);
+  const stops = [[0, hex('#04050f')], [0.35, hex('#0a0f2a')], [0.65, hex('#16183f')], [0.88, hex('#2a2553')], [1, hex('#3a2c5c')]];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const t = y / H + (dith(x, y) - 0.5) * 0.07;
+    let k = 0; while (k < stops.length - 2 && t > stops[k + 1][0]) k++;
+    const a = stops[k], b = stops[k + 1];
+    const f = clamp((t - a[0]) / (b[0] - a[0]), 0, 1);
+    const q = Math.round(f * 3) / 3; // posterize for pixel-art banding
+    putPx(img, W, x, y, [0, 1, 2].map(i => Math.round(lerp(a[1][i], b[1][i], q))));
+  }
+  skyG.putImageData(img, 0, 0);
+})();
+const stars = [];
+for (let i = 0; i < 130; i++) stars.push({ x: Math.random() * W, y: Math.random() * H * 0.75, b: Math.random(), s: Math.random() * 6, big: Math.random() < 0.08 });
+
+// ---- moon ----
+const [moonC, moonG] = mk(40, 40);
+(() => {
+  const img = moonG.createImageData(40, 40);
+  for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) {
+    const dx = x - 20, dy = y - 20, d = Math.hypot(dx, dy);
+    if (d <= 11) {
+      const shade = clamp(0.55 + (-dx - dy) / 30, 0, 1);
+      let c = shade > 0.62 + dith(x, y) * 0.12 ? hex('#f3f0dc') : shade > 0.35 ? hex('#d6d3c0') : hex('#b3b2a6');
+      const cr = [[16, 17, 3], [23, 22, 2.2], [19, 25, 1.6], [25, 15, 1.4]];
+      for (const [cx, cy, rr] of cr) if (Math.hypot(x - cx, y - cy) < rr) c = c.map(v => v - 28);
+      putPx(img, 40, x, y, c);
+    }
+  }
+  moonG.putImageData(img, 0, 0);
+})();
+
+// ---- parallax mountain layers ----
+function makeRange(width, height, opt) {
+  const [c, g] = mk(width, height);
+  const img = g.createImageData(width, height);
+  const hs = [];
+  for (let x = 0; x < width + 1; x++) {
+    let n = fbm(x * opt.freq, opt.seed);
+    n = 1 - Math.abs(n * 2 - 1); // ridged
+    const n2 = fbm(x * opt.freq * 0.37, opt.seed + 3);
+    hs.push(opt.base - (n * 0.65 + n2 * 0.6) * opt.amp);
+  }
+  const lit = hex(opt.lit), sh = hex(opt.shadow), sl = hex(opt.snowLit), ss = hex(opt.snowShadow), haze = hex(opt.haze);
+  for (let x = 0; x < width; x++) {
+    const top = Math.round(hs[x]);
+    const slope = hs[x + 1] - hs[x];
+    for (let y = Math.max(0, top); y < height; y++) {
+      const depth = y - top;
+      const litSide = slope > -0.15 + (dith(x, y) - 0.5) * 0.5;
+      const snowLine = opt.snowDepth * (0.6 + 0.8 * vnoise(x * 0.09, opt.seed + 9)) + (top < opt.base - opt.amp * 0.6 ? 10 : 0);
+      const isSnow = depth < snowLine && (depth < snowLine * 0.6 || hash(x, y, opt.seed) > depth / snowLine);
+      let c = isSnow ? (litSide ? sl : ss) : (litSide ? lit : sh);
+      // streaks / gullies of snow on rock
+      if (!isSnow && depth < snowLine * 2 && hash(x >> 1, y, opt.seed + 5) > 0.93) c = litSide ? ss : sh;
+      // haze toward the bottom
+      const hz = clamp((depth - opt.hazeStart) / opt.hazeLen, 0, 1);
+      if (hz > dith(x, y)) c = haze;
+      putPx(img, width, x, y, c);
+    }
+    if (opt.trees && top < height) {
+      // pine silhouettes
+      if (hash(x, 3, opt.seed) < opt.trees) {
+        const th = 5 + Math.floor(hash(x, 4, opt.seed) * 9);
+        for (let ty = 0; ty < th; ty++) {
+          const half = Math.floor((ty / th) * 3.2 + (ty % 3 === 0 ? 0 : 0.6));
+          for (let dx = -half; dx <= half; dx++) {
+            const px = x + dx, py = top - th + ty + 2;
+            if (px >= 0 && px < width && py >= 0 && py < height) {
+              const snowy = (ty % 3 === 1 && dx <= 0) || ty === 0;
+              putPx(img, width, px, py, snowy ? hex(opt.treeSnow) : hex(opt.tree));
+            }
+          }
+        }
+      }
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+const LAYERS = [
+  { f: 0.05, fy: 0.05, y: 62, c: makeRange(700, 200, { freq: 0.012, seed: 11, base: 90, amp: 75, lit: '#2c3462', shadow: '#1d2249', snowLit: '#8a98c8', snowShadow: '#4c5689', haze: '#221f48', snowDepth: 26, hazeStart: 40, hazeLen: 60 }) },
+  { f: 0.13, fy: 0.1, y: 100, c: makeRange(900, 220, { freq: 0.02, seed: 23, base: 80, amp: 62, lit: '#1e2549', shadow: '#141936', snowLit: '#5e6b9e', snowShadow: '#363f70', haze: '#15163a', snowDepth: 18, hazeStart: 45, hazeLen: 50 }) },
+  { f: 0.26, fy: 0.2, y: 132, c: makeRange(1200, 240, { freq: 0.03, seed: 37, base: 60, amp: 40, lit: '#10142b', shadow: '#0b0e21', snowLit: '#3a4574', snowShadow: '#232a50', haze: '#080a1a', snowDepth: 8, hazeStart: 30, hazeLen: 40, trees: 0.12, tree: '#0b0f22', treeSnow: '#2e3864' }) },
+];
+
+function drawBackground(g, camX, camY, t) {
+  g.drawImage(skyC, 0, 0);
+  // stars
+  for (const s of stars) {
+    const tw = 0.5 + 0.5 * Math.sin(t * (1 + s.s) + s.s * 10);
+    const sy = Math.round(s.y - camY * 0.01) % H;
+    const a = (0.3 + s.b * 0.7) * (0.55 + 0.45 * tw);
+    g.fillStyle = `rgba(230,236,255,${a.toFixed(2)})`;
+    g.fillRect(Math.round(s.x), sy, 1, 1);
+    if (s.big && tw > 0.6) { g.fillStyle = `rgba(200,215,255,${(a * 0.45).toFixed(2)})`; g.fillRect(Math.round(s.x) - 1, sy, 3, 1); g.fillRect(Math.round(s.x), sy - 1, 1, 3); }
+  }
+  // aurora ribbons
+  g.globalCompositeOperation = 'lighter';
+  for (let band = 0; band < 2; band++) {
+    for (let x = 0; x < W; x += 2) {
+      const wx = x + camX * 0.02;
+      const yC = 30 + band * 14 + Math.sin(wx * 0.02 + t * 0.25 + band) * 10 + Math.sin(wx * 0.053 - t * 0.4) * 5 - camY * 0.012;
+      const inten = Math.max(0, Math.sin(wx * 0.013 + t * 0.15 + band * 2)) * 0.13;
+      if (inten < 0.01) continue;
+      const len = 18 + Math.sin(wx * 0.07 + t) * 6;
+      const grad = g.createLinearGradient(0, yC - len, 0, yC + 4);
+      grad.addColorStop(0, 'rgba(80,255,190,0)');
+      grad.addColorStop(0.7, `rgba(80,255,190,${inten.toFixed(3)})`);
+      grad.addColorStop(1, `rgba(120,140,255,${(inten * 0.6).toFixed(3)})`);
+      g.fillStyle = grad;
+      g.fillRect(x, Math.round(yC - len), 2, Math.round(len + 4));
+    }
+  }
+  g.globalCompositeOperation = 'source-over';
+  // moon & halo
+  const mx = 248 - camX * 0.01, my = 30 - camY * 0.01;
+  const halo = g.createRadialGradient(mx, my, 6, mx, my, 60);
+  halo.addColorStop(0, 'rgba(220,225,255,0.22)'); halo.addColorStop(1, 'rgba(220,225,255,0)');
+  g.fillStyle = halo; g.fillRect(mx - 60, my - 60, 120, 120);
+  g.drawImage(moonC, Math.round(mx - 20), Math.round(my - 20));
+  // mountains
+  LAYERS.forEach((L, i) => {
+    const ox = Math.round(camX * L.f) % (L.c.width - W);
+    const oy = Math.round(L.y - camY * L.fy);
+    g.drawImage(L.c, -ox, oy);
+    if (oy + L.c.height < H) { g.fillStyle = i === 2 ? '#0c0f24' : '#1c1d42'; g.fillRect(0, oy + L.c.height, W, H); }
+    // drifting fog band in front of each layer
+    const fy = oy + 40 + Math.sin(t * 0.2 + i) * 3;
+    const fg = g.createLinearGradient(0, fy - 14, 0, fy + 14);
+    fg.addColorStop(0, 'rgba(120,130,200,0)'); fg.addColorStop(0.5, `rgba(120,130,200,${0.06 + i * 0.02})`); fg.addColorStop(1, 'rgba(120,130,200,0)');
+    g.fillStyle = fg; g.fillRect(0, fy - 14, W, 28);
+  });
+}
+
+// ---- tiles ----
+const tileCache = new Map();
+const ROCK = ['#2a2f52', '#343a63', '#3e4674', '#4a5486'].map(hex);
+const EDGE_LIT = hex('#7584bd'), EDGE_DARK = hex('#141831'), INNER = hex('#20243f');
+const SNOW = [hex('#f2f6ff'), hex('#d4e0fa'), hex('#a7b9e3'), hex('#7d90c4')];
+const ICE = [hex('#effbff'), hex('#bfe6ff'), hex('#7fb6e0'), hex('#4b7fb8')];
+function spikeHit(ch, x, y) { // returns 0 none, 1 lit, 2 shade, 3 tip
+  let u, v;
+  if (ch === '^') { u = x; v = y; } else if (ch === 'v') { u = x; v = 7 - y; }
+  else if (ch === '>') { u = y; v = 7 - x; } else { u = y; v = x; }
+  if (v < 2) return 0;
+  const k = v - 2; // 0..5
+  for (const c of [1.5, 5.5]) {
+    const half = k * 0.42 + 0.2;
+    if (Math.abs(u - c) <= half) return k === 0 ? 3 : (u <= c ? 1 : 2);
+  }
+  return 0;
+}
+function renderRoomTiles(r) {
+  if (tileCache.has(r.idx)) return tileCache.get(r.idx);
+  const [c, g] = mk(W, H);
+  const img = g.createImageData(W, H);
+  const solid = (tx, ty) => { const ch = tileAt(r, tx, ty); return ch === '#'; };
+  const depthOf = (tx, ty) => {
+    for (let d = 1; d <= 3; d++)
+      for (let oy = -d; oy <= d; oy++) for (let ox = -d; ox <= d; ox++)
+        if ((Math.abs(ox) === d || Math.abs(oy) === d) && !solid(tx + ox, ty + oy)) return d;
+    return 4;
+  };
+  for (let ty = 0; ty < ROWS; ty++) for (let tx = 0; tx < COLS; tx++) {
+    const ch = r.tiles[ty][tx];
+    if (ch === '#') {
+      const up = solid(tx, ty - 1), dn = solid(tx, ty + 1), lf = solid(tx - 1, ty), rt = solid(tx + 1, ty);
+      const dep = depthOf(tx, ty);
+      for (let py = 0; py < T; py++) for (let px = 0; px < T; px++) {
+        const X = tx * T + px, Y = ty * T + py;
+        const n = hash(X >> 1, Y >> 1, 5) * 0.6 + hash(X, Y, 6) * 0.4;
+        const strata = Math.sin(X * 0.15 + Y * 0.9 + hash(tx, ty, 2) * 6) > 0.9;
+        let idx = clamp(Math.floor(n * 4 - (dep - 1) * 0.6 + (strata ? -1 : 0)), 0, 3);
+        let col = dep >= 3 && hash(X, Y, 9) < 0.5 ? INNER : ROCK[idx];
+        if (!up && py === 1) col = ROCK[3];
+        if (!lf && px === 1) col = ROCK[3];
+        if (!up && py === 0) col = EDGE_LIT;
+        if (!lf && px === 0) col = EDGE_LIT;
+        if (!rt && px === 7) col = EDGE_DARK;
+        if (!dn && py === 7) col = EDGE_DARK;
+        // snow cap
+        if (!up) {
+          const sd = 2 + Math.floor(hash(X, ty, 3) * 2.2) + (hash(X >> 2, ty, 4) > 0.7 ? 1 : 0);
+          if (py < sd) col = py === 0 ? SNOW[0] : py === sd - 1 ? SNOW[2] : SNOW[1];
+          else if (py === sd && hash(X, Y, 8) < 0.5) col = SNOW[3];
+        }
+        // frost on lit walls
+        if (!lf && px <= 1 && hash(X, Y, 12) < 0.25) col = SNOW[2];
+        putPx(img, W, X, Y, col);
+      }
+      // icicles under overhangs
+      if (!dn && ty + 1 < ROWS && tileAt(r, tx, ty + 1) === '.') {
+        for (let px = 0; px < T; px++) {
+          const X = tx * T + px;
+          if (hash(X, ty, 21) < 0.28) {
+            const len = 1 + Math.floor(hash(X, ty, 22) * 4);
+            for (let k = 0; k < len; k++) putPx(img, W, X, (ty + 1) * T + k, k === len - 1 ? ICE[2] : ICE[1], 230);
+          }
+        }
+      }
+    } else if ('^v<>'.includes(ch)) {
+      for (let py = 0; py < T; py++) for (let px = 0; px < T; px++) {
+        const s = spikeHit(ch, px, py);
+        if (s) putPx(img, W, tx * T + px, ty * T + py, s === 3 ? ICE[0] : s === 1 ? ICE[1] : ICE[3]);
+      }
+    }
+  }
+  g.putImageData(img, 0, 0);
+  tileCache.set(r.idx, c);
+  return c;
+}
+
+// ============================================================
+//  RENDER — entities, player, lighting, weather, HUD
+// ============================================================
+const [lightC, lightG] = mk(W, H);
+const [sprC, sprG] = mk(12, 14);
+const snowBack = [], snowFront = [], streaks = [];
+for (let i = 0; i < 90; i++) snowBack.push({ x: Math.random() * W, y: Math.random() * H, s: rand(0.3, 0.8), ph: Math.random() * 6 });
+for (let i = 0; i < 45; i++) snowFront.push({ x: Math.random() * W, y: Math.random() * H, s: rand(0.9, 1.6), ph: Math.random() * 6 });
+
+function updateWeather(dt) {
+  const r = G.room;
+  const gust = 0.5 + 0.5 * Math.sin(G.t * 0.9 + Math.sin(G.t * 0.37) * 2);
+  G.wind = r.wind * 0.6 * Math.pow(gust, 1.5);
+  G.visWind = r.wind ? G.wind * 2.2 + sign(r.wind) * 12 : 10 + 8 * Math.sin(G.t * 0.3);
+  const vw = G.visWind;
+  for (const f of snowBack) {
+    f.x += (vw * 0.5 + Math.sin(G.t + f.ph) * 4) * f.s * dt; f.y += 12 * f.s * dt;
+    if (f.x < -2) f.x += W + 4; if (f.x > W + 2) f.x -= W + 4; if (f.y > H) { f.y = -2; f.x = Math.random() * W; }
+  }
+  for (const f of snowFront) {
+    f.x += (vw + Math.sin(G.t * 1.3 + f.ph) * 8) * f.s * dt; f.y += 22 * f.s * dt;
+    if (f.x < -2) f.x += W + 4; if (f.x > W + 2) f.x -= W + 4; if (f.y > H) { f.y = -2; f.x = Math.random() * W; }
+  }
+  if (Math.abs(G.wind) > 8 && Math.random() < Math.abs(G.wind) / 120) streaks.push({ x: G.wind > 0 ? -20 : W + 20, y: rand(0, H), len: rand(6, 18), life: 1.2 });
+  for (const s of streaks) { s.x += G.visWind * 4 * dt; s.life -= dt; }
+  for (let i = streaks.length - 1; i >= 0; i--) if (streaks[i].life <= 0) streaks.splice(i, 1);
+  for (const p of G.particles) {
+    p.vy += p.grav * dt; p.vx -= p.vx * p.drag * dt; p.vy -= p.vy * p.drag * 0.5 * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
+  }
+  G.particles = G.particles.filter(p => p.life > 0);
+  for (const a of G.after) a.life -= dt;
+  G.after = G.after.filter(a => a.life > 0);
+}
+
+function drawPlayerSprite(g, x, y, opt = {}) {
+  sprG.clearRect(0, 0, 12, 14);
+  const s = sprG, f = pl.facing;
+  const P_ = (px, py, w, h, c) => { s.fillStyle = c; s.fillRect(f > 0 ? px + 2 : 10 - px - w, py + 2, w, h); };
+  const tired = pl.climbing && pl.stamina < 25 && Math.floor(G.t * 10) % 2 === 0;
+  const coat = opt.flat || (tired ? '#a8354a' : '#3d4f96'), coatD = opt.flat || (tired ? '#7a2436' : '#2b376e'), coatL = opt.flat || '#5a70c4';
+  // legs
+  const run = pl.onGround && pl.runT > 0 ? Math.floor(pl.runT) % 4 : -1;
+  let l1 = 0, l2 = 0;
+  if (run === 0) { l1 = -1; l2 = 1; } else if (run === 2) { l1 = 1; l2 = -1; }
+  if (!pl.onGround && !pl.climbing) { l1 = 1; l2 = -1; }
+  const leg = opt.flat || '#1a1c33', boot = opt.flat || '#5a3a30';
+  P_(1 + Math.max(0, l1), 8, 2, 2, leg); P_(3 + Math.max(0, l2), 8, 2, 2, leg);
+  P_(1 + Math.max(0, l1), 9, 2, 1, boot); P_(3 + Math.max(0, l2), 9, 2, 1, boot);
+  // backpack
+  P_(-1, 4, 2, 4, opt.flat || '#6b4a3a'); P_(-1, 4, 2, 1, opt.flat || '#8c6450');
+  // coat
+  P_(0, 4, 6, 4, coat); P_(0, 4, 2, 4, coatD); P_(4, 5, 1, 2, coatL);
+  // arm
+  if (pl.climbing) P_(5, 2 + (Math.floor(G.t * 8) % 2), 2, 2, coatL); else P_(3, 5, 2, 2, coatD);
+  // head
+  P_(1, 1, 5, 3, opt.flat || '#f0c8a0'); P_(4, 2, 1, 1, opt.flat || '#1a1a2e'); P_(5, 3, 1, 1, opt.flat || '#e8a888');
+  // beanie
+  P_(0, -1, 6, 2, opt.flat || '#e9edf8'); P_(0, 0, 6, 1, opt.flat || '#c3cbe0'); P_(-1, -2, 2, 2, opt.flat || '#ffffff');
+  // scarf wrap
+  const sc = opt.flat || scarfColor();
+  P_(1, 4, 5, 1, sc);
+  const cxs = f > 0 ? 5 : 7;
+  g.drawImage(sprC, Math.round(x + 3 - cxs * pl.sx), Math.round(y + 10 - 12 * pl.sy), Math.round(12 * pl.sx), Math.round(14 * pl.sy));
+}
+
+function drawScarf(g) {
+  const c = scarfColor();
+  g.fillStyle = c;
+  for (let i = 1; i < pl.scarf.length; i++) {
+    const p = pl.scarf[i];
+    g.fillRect(Math.round(p.x), Math.round(p.y), 1, i < 5 ? 2 : 1);
+    if (i < 4) g.fillRect(Math.round((p.x + pl.scarf[i - 1].x) / 2), Math.round((p.y + pl.scarf[i - 1].y) / 2), 1, 2);
+  }
+  const last = pl.scarf[pl.scarf.length - 1];
+  g.fillStyle = pl.dashes > 0 ? 'rgba(120,20,40,0.9)' : 'rgba(30,90,160,0.9)';
+  g.fillRect(Math.round(last.x), Math.round(last.y) + 1, 1, 1);
+}
+
+function drawEntities(g, r, live) {
+  // glow crystals (decor)
+  for (const gl of r.glows) {
+    const pulse = 0.5 + 0.5 * Math.sin(G.t * 2 + gl.x);
+    const cols = ['#b48cff', '#7de3ff', '#e0d2ff'];
+    [[0, 0, 4], [-3, 2, 3], [3, 1, 3], [1, 3, 2]].forEach(([dx, dy, hgt], i) => {
+      g.fillStyle = cols[i % 3]; g.fillRect(gl.x + dx, gl.y + dy - hgt + 3, 2, hgt);
+      g.fillStyle = '#ffffff'; if (pulse > 0.6) g.fillRect(gl.x + dx, gl.y + dy - hgt + 3, 1, 1);
+    });
+  }
+  if (r.goal) {
+    const gx = r.goal.x + 3, gy = r.goal.y + 8;
+    g.fillStyle = '#8a8fa8'; g.fillRect(gx, gy - 16, 1, 16);
+    for (let i = 0; i < 9; i++) {
+      const wv = Math.round(Math.sin(G.t * 6 - i * 0.6) * 1.5);
+      g.fillStyle = i % 3 === 0 ? '#ffd86b' : '#ff5a6b';
+      g.fillRect(gx + 1 + i, gy - 16 + wv + (i > 6 ? 1 : 0), 1, 6 - (i > 6 ? 2 : 0));
+    }
+  }
+  if (!live) {
+    for (const p of r.platformsDef) drawPlatform(g, p.x, p.y);
+    for (const c of r.crystalsDef) drawCrystal(g, c.x, c.y, true);
+    for (const i of r.crumbleIdx) drawCrumble(g, (i % COLS) * T, Math.floor(i / COLS) * T, 0, 'solid');
+    return;
+  }
+  for (const [i, c] of crumbles) drawCrumble(g, (i % COLS) * T, Math.floor(i / COLS) * T, c.t, c.state);
+  for (const p of platforms) drawPlatform(g, p.x, p.y);
+  for (const c of crystals) drawCrystal(g, c.x, c.y, c.active);
+}
+function drawPlatform(g, x, y) {
+  g.fillStyle = '#2a1f2e'; g.fillRect(x, y + 1, 24, 5);
+  g.fillStyle = '#5c4152'; g.fillRect(x, y + 1, 24, 2);
+  g.fillStyle = '#7a5a68'; for (let i = 0; i < 24; i += 6) g.fillRect(x + i, y + 1, 1, 4);
+  g.fillStyle = '#eef3ff'; g.fillRect(x, y, 24, 1);
+  g.fillStyle = '#bcc9ea'; g.fillRect(x + 1, y + 1, 22, 1);
+  g.fillStyle = '#ffcf6b'; g.fillRect(x + 11, y + 6, 2, 2); // lantern
+}
+function drawCrystal(g, x, y, active) {
+  const b = Math.round(Math.sin(G.t * 3 + x) * 1.5);
+  if (!active) {
+    g.fillStyle = 'rgba(125,252,255,0.35)';
+    [[0, -5], [-3, -1], [3, -1], [0, 4], [-2, 2], [2, 2], [-2, -3], [2, -3]].forEach(([dx, dy]) => g.fillRect(x + dx, y + dy + b, 1, 1));
+    return;
+  }
+  const rows = [1, 3, 5, 7, 7, 5, 3, 1, 1];
+  rows.forEach((w, i) => {
+    const yy = y - 5 + i + b;
+    for (let k = 0; k < w; k++) {
+      const xx = x - (w >> 1) + k;
+      g.fillStyle = k < w / 2 ? (i < 4 ? '#e8ffff' : '#7dfcff') : (i < 4 ? '#7dfcff' : '#2fa8d8');
+      g.fillRect(xx, yy, 1, 1);
+    }
+  });
+  if (Math.sin(G.t * 4 + x) > 0.7) { g.fillStyle = '#ffffff'; g.fillRect(x - 1, y - 3 + b, 1, 1); }
+}
+function drawCrumble(g, x, y, t, state) {
+  if (state === 'gone') {
+    g.fillStyle = 'rgba(200,210,240,0.18)';
+    g.fillRect(x + 1, y + 1, 1, 1); g.fillRect(x + 6, y + 1, 1, 1); g.fillRect(x + 1, y + 6, 1, 1); g.fillRect(x + 6, y + 6, 1, 1);
+    return;
+  }
+  const sx = state === 'shake' ? Math.round(rand(-1, 1)) : 0, sy = state === 'shake' ? Math.round(rand(-1, 1)) : 0;
+  x += sx; y += sy;
+  g.fillStyle = '#3e3448'; g.fillRect(x, y, 8, 8);
+  g.fillStyle = '#5a4c63'; g.fillRect(x, y, 8, 3); g.fillRect(x, y, 2, 8);
+  g.fillStyle = '#251e2d'; g.fillRect(x + 7, y, 1, 8); g.fillRect(x, y + 7, 8, 1);
+  g.fillStyle = '#1a1420'; g.fillRect(x + 3, y + 2, 1, 3); g.fillRect(x + 4, y + 4, 2, 1); g.fillRect(x + 5, y + 5, 1, 2);
+  g.fillStyle = '#e4ecff'; g.fillRect(x, y, 8, 1); g.fillStyle = '#b5c3e6'; g.fillRect(x + 1, y + 1, 5, 1);
+}
+
+function drawLighting(g, ox, oy, r, live) {
+  const L = lightG;
+  L.globalCompositeOperation = 'source-over';
+  L.clearRect(0, 0, W, H);
+  const dark = 0.42;
+  L.fillStyle = `rgba(2,3,14,${dark})`;
+  L.fillRect(0, 0, W, H);
+  L.globalCompositeOperation = 'destination-out';
+  const hole = (x, y, rad, a) => {
+    const gr = L.createRadialGradient(x, y, 0, x, y, rad);
+    gr.addColorStop(0, `rgba(0,0,0,${a})`); gr.addColorStop(0.5, `rgba(0,0,0,${a * 0.5})`); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    L.fillStyle = gr; L.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+  };
+  // moonlight from above
+  const mg = L.createLinearGradient(0, 0, 0, H);
+  mg.addColorStop(0, 'rgba(0,0,0,0.45)'); mg.addColorStop(0.6, 'rgba(0,0,0,0.1)'); mg.addColorStop(1, 'rgba(0,0,0,0)');
+  L.fillStyle = mg; L.fillRect(0, 0, W, H);
+  if (!G.dead && G.state !== 'title') hole(pl.x + 3 + ox, pl.y + 5 + oy, 58 + Math.sin(G.t * 3) * 2, 0.95);
+  for (const gl of r.glows) hole(gl.x + ox, gl.y + oy, 46 + Math.sin(G.t * 2 + gl.x) * 4, 0.9);
+  if (r.goal) hole(r.goal.x + 4 + ox, r.goal.y + oy, 80, 1);
+  if (live) {
+    for (const c of crystals) if (c.active) hole(c.x + ox, c.y + oy, 40, 0.9);
+    for (const p of platforms) hole(p.x + 12 + ox, p.y + 7 + oy, 26, 0.7);
+  }
+  for (const p of G.particles) if (p.glow) hole(p.x + ox, p.y + oy, 10, 0.5);
+  g.drawImage(lightC, 0, 0);
+  // additive colored glows
+  g.globalCompositeOperation = 'lighter';
+  const glow = (x, y, rad, rgb, a) => {
+    const gr = g.createRadialGradient(x, y, 0, x, y, rad);
+    gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(1, `rgba(${rgb},0)`);
+    g.fillStyle = gr; g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+  };
+  if (live) for (const c of crystals) if (c.active) glow(c.x + ox, c.y + oy, 22, '90,240,255', 0.28 + Math.sin(G.t * 4 + c.x) * 0.06);
+  if (live) for (const p of platforms) glow(p.x + 12 + ox, p.y + 7 + oy, 14, '255,190,90', 0.22);
+  for (const gl of r.glows) glow(gl.x + ox, gl.y + oy, 26, '170,120,255', 0.22 + Math.sin(G.t * 2 + gl.x) * 0.05);
+  if (r.goal) glow(r.goal.x + 4 + ox, r.goal.y + oy, 40, '255,200,110', 0.3);
+  if (!G.dead && G.state !== 'title') {
+    const sc = pl.dashes > 0 ? '255,80,90' : '90,190,255';
+    glow(pl.x + 3 + ox, pl.y + 5 + oy, 18, sc, 0.16);
+  }
+  g.globalCompositeOperation = 'source-over';
+}
+
+function drawWeatherFront(g) {
+  for (const f of snowFront) {
+    const a = 0.55 + 0.45 * Math.sin(f.ph + G.t);
+    g.fillStyle = `rgba(240,245,255,${a.toFixed(2)})`;
+    g.fillRect(Math.round(f.x), Math.round(f.y), f.s > 1.3 ? 2 : 1, f.s > 1.3 ? 2 : 1);
+  }
+  for (const s of streaks) {
+    const a = Math.min(1, s.life) * 0.35;
+    g.fillStyle = `rgba(210,225,255,${a.toFixed(2)})`;
+    g.fillRect(Math.round(s.x), Math.round(s.y + Math.sin(s.x * 0.05) * 2), Math.round(s.len), 1);
+  }
+}
+function drawSnowBack(g) {
+  g.fillStyle = 'rgba(200,210,240,0.5)';
+  for (const f of snowBack) g.fillRect(Math.round(f.x), Math.round(f.y), 1, 1);
+}
+
+const [vigC, vigG] = mk(W, H);
+(() => {
+  const gr = vigG.createRadialGradient(W / 2, H / 2, H * 0.45, W / 2, H / 2, W * 0.62);
+  gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,8,0.55)');
+  vigG.fillStyle = gr; vigG.fillRect(0, 0, W, H);
+})();
+
+function fmtTime(t) {
+  const m = Math.floor(t / 60), s = Math.floor(t % 60), cs = Math.floor((t * 100) % 100);
+  return `${m}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+function drawHUD(g) {
+  g.fillStyle = 'rgba(4,6,18,0.55)'; g.fillRect(2, 2, 92, 9);
+  // skull icon
+  g.fillStyle = '#e8ecf8'; g.fillRect(5, 4, 5, 3); g.fillRect(6, 7, 3, 2);
+  g.fillStyle = '#0a0c1c'; g.fillRect(6, 5, 1, 1); g.fillRect(8, 5, 1, 1);
+  drawText(g, String(G.deaths), 12, 4, '#ffffff');
+  drawText(g, fmtTime(G.time), 40, 4, '#bfeaff');
+  const label = `${G.room.idx + 1}/10`;
+  drawText(g, label, W - textWidth(label) - 4, 4, '#9aa6cc');
+  if (G.roomTitleT > 0) {
+    const a = Math.min(1, G.roomTitleT);
+    drawTextC(g, G.room.name.toUpperCase(), W / 2, 14, `rgba(230,236,255,${a})`, 1, `rgba(0,0,0,${a * 0.6})`);
+  }
+  if (Audio.muted) drawText(g, 'MUTED', W - 26, 12, '#ff8a8a');
+}
+
+// ============================================================
+//  FLOW — title, play, win
+// ============================================================
+function enterRoom(r) {
+  G.room = r;
+  resetRoomState(r);
+  G.visited.add(r.idx);
+  G.roomTitleT = 2.2;
+}
+function startGame() {
+  G.state = 'play'; G.time = 0; G.deaths = 0; G.dead = false; G.trans = null; G.particles = []; G.after = [];
+  enterRoom(rooms[0]);
+  pl.facing = 1;
+  spawnPlayer(rooms[0].spawn);
+}
+function respawn() {
+  G.dead = false;
+  resetRoomState(G.room);
+  spawnPlayer(G.room.spawn);
+  Audio.play('respawn');
+  for (let i = 0; i < 12; i++) {
+    const a = i / 12 * Math.PI * 2;
+    G.particles.push({ x: pl.x + 3 + Math.cos(a) * 14, y: pl.y + 5 + Math.sin(a) * 14, vx: -Math.cos(a) * 50, vy: -Math.sin(a) * 50, life: 0.28, max: 0.28, col: '#ffffff', size: 1, grav: 0, drag: 0, glow: true });
+  }
+}
+function winGame() {
+  if (G.state !== 'play') return;
+  G.state = 'win'; G.winT = 0;
+  Audio.play('win'); addShake(3);
+  const g = G.room.goal;
+  burst(g.x + 4, g.y, 60, ['#ffd86b', '#ff5a6b', '#7dfcff', '#ffffff'], 140, 1.6, { grav: 60, drag: 1.2, size: 2, glow: true });
+  const rec = { time: G.time, deaths: G.deaths };
+  G.newBest = !G.best || G.time < G.best.time;
+  if (G.newBest) { G.best = rec; try { localStorage.setItem('nightAscentBest', JSON.stringify(rec)); } catch (e) { } }
+}
+
+anyKeyHandler = code => {
+  Audio.init();
+  if (code === 'KeyM') { Audio.toggleMute(); return; }
+  if (G.state === 'title') {
+    if (code !== 'Escape') { Audio.play('select'); startGame(); }
+  } else if (G.state === 'play') {
+    if (code === 'Escape' || code === 'KeyP') { G.paused = !G.paused; Audio.play('select'); }
+    else if (code === 'KeyR' && !G.dead && !G.trans && !G.paused) killPlayer();
+  } else if (G.state === 'win' && G.winT > 1.5 && (code === 'KeyR' || code === 'Enter' || KEYMAP.jump.includes(code) || code === 'PadJump')) {
+    G.state = 'title';
+  }
+};
+window.addEventListener('pointerdown', () => Audio.init());
+
+// ============================================================
+//  UPDATE
+// ============================================================
+const DT = 1 / 60;
+function step(dt) {
+  G.t += dt;
+  if (G.state === 'title') { pressedQ.jump = pressedQ.dash = 0; updateWeather(dt); return; }
+  if (G.state === 'win') { G.winT += dt; updateWeather(dt); pressedQ.jump = pressedQ.dash = 0; return; }
+  if (G.paused) { pressedQ.jump = pressedQ.dash = 0; return; }
+  G.time += dt;
+  G.roomTitleT -= dt;
+  G.shake = Math.max(0, G.shake - dt * 18);
+  updateWeather(dt);
+  if (G.trans) {
+    G.trans.t += dt;
+    if (G.trans.t >= G.trans.dur) { enterRoom(G.trans.to); G.trans = null; }
+    return;
+  }
+  if (G.freeze > 0) { G.freeze -= dt; return; }
+  if (G.dead) {
+    G.deadT -= dt;
+    if (G.deadT <= 0) respawn();
+    updateWorld(dt);
+    return;
+  }
+  updateWorld(dt);
+  updatePlayer(dt);
+}
+
+// ============================================================
+//  DRAW
+// ============================================================
+const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+function drawRoomLayer(g, r, ox, oy, live) {
+  g.drawImage(renderRoomTiles(r), ox, oy);
+  g.save(); g.translate(ox, oy);
+  drawEntities(g, r, live);
+  g.restore();
+}
+function drawWorld(g) {
+  let camX = G.room.rx * W, camY = G.room.ry * H, ox = 0, oy = 0;
+  const tr = G.trans;
+  if (tr) {
+    const k = ease(clamp(tr.t / tr.dur, 0, 1));
+    camX = lerp(tr.from.rx, tr.to.rx, k) * W; camY = lerp(tr.from.ry, tr.to.ry, k) * H;
+    ox = -tr.dx * W * k; oy = -tr.dy * H * k; // offset of the old room
+  }
+  let shx = 0, shy = 0;
+  if (G.shake > 0.3) { shx = Math.round(rand(-G.shake, G.shake)); shy = Math.round(rand(-G.shake, G.shake)); }
+  drawBackground(g, camX, camY, G.t);
+  drawSnowBack(g);
+  g.save(); g.translate(shx, shy);
+  let lox = 0, loy = 0, lroom = G.room;
+  if (tr) {
+    drawRoomLayer(g, tr.from, Math.round(ox), Math.round(oy), true);
+    const nx = Math.round(ox + tr.dx * W), ny = Math.round(oy + tr.dy * H);
+    drawRoomLayer(g, tr.to, nx, ny, false);
+    lox = nx; loy = ny; lroom = tr.to;
+  } else drawRoomLayer(g, G.room, 0, 0, true);
+  // afterimages
+  const savedF = pl.facing;
+  for (const a of G.after) {
+    g.globalAlpha = (a.life / 0.3) * 0.6; pl.facing = a.f;
+    drawPlayerSprite(g, a.x + lox, a.y + loy, { flat: pl.dashes > 0 ? '#ff4d5e' : '#5ec8ff' });
+  }
+  pl.facing = savedF; g.globalAlpha = 1;
+  if (!G.dead && G.state !== 'title') {
+    g.save(); g.translate(lox, loy);
+    drawScarf(g);
+    drawPlayerSprite(g, pl.x, pl.y);
+    g.restore();
+  }
+  for (const p of G.particles) {
+    g.globalAlpha = clamp(p.life / p.max * 1.5, 0, 1);
+    g.fillStyle = p.col; g.fillRect(Math.round(p.x + lox), Math.round(p.y + loy), p.size, p.size);
+  }
+  g.globalAlpha = 1;
+  g.restore();
+  drawLighting(g, lox + shx, loy + shy, lroom, !tr);
+  drawWeatherFront(g);
+  g.drawImage(vigC, 0, 0);
+}
+
+function drawTitle(g) {
+  const t = G.t;
+  drawBackground(g, 120 + Math.sin(t * 0.05) * 80, 0, t);
+  drawSnowBack(g);
+  g.drawImage(renderRoomTiles(rooms[9]), 0, 60);
+  drawLighting(g, 0, 60, rooms[9], false);
+  drawWeatherFront(g);
+  g.drawImage(vigC, 0, 0);
+  // title
+  const ty = 34 + Math.round(Math.sin(t * 1.2) * 1.5);
+  drawTextC(g, 'NIGHT ASCENT', W / 2 + 1, ty + 1, '#1a1f45', 3, null);
+  drawTextC(g, 'NIGHT ASCENT', W / 2, ty, '#eef3ff', 3, 'rgba(0,0,0,0.5)');
+  g.fillStyle = '#ff4d5e'; g.fillRect(W / 2 - 50, ty + 19, 100, 1);
+  drawTextC(g, 'ONE MOUNTAIN.  TEN SCREENS.  NO MERCY.', W / 2, ty + 25, '#9aa6cc');
+  if (Math.floor(t * 2) % 2 === 0) drawTextC(g, 'PRESS JUMP TO CLIMB', W / 2, 108, '#ffd86b');
+  const lines = ['ARROWS/WASD MOVE   C/SPACE JUMP (X2)', 'SHIFT/X DASH (8 DIR)   Z/V GRAB+CLIMB', 'R RETRY   ESC PAUSE   M MUTE'];
+  lines.forEach((l, i) => drawTextC(g, l, W / 2, 128 + i * 9, '#c9d3f0'));
+  if (G.best) drawTextC(g, `BEST ${fmtTime(G.best.time)}  -  ${G.best.deaths} DEATHS`, W / 2, 166, '#7dfcff');
+}
+function drawWin(g) {
+  drawWorld(g);
+  const a = clamp(G.winT / 1.2, 0, 1);
+  g.fillStyle = `rgba(4,6,18,${0.6 * a})`; g.fillRect(0, 0, W, H);
+  if (G.winT < 0.6) return;
+  drawTextC(g, 'SUMMIT REACHED', W / 2, 46, '#ffd86b', 2);
+  drawTextC(g, `TIME   ${fmtTime(G.time)}`, W / 2, 76, '#ffffff');
+  drawTextC(g, `DEATHS   ${G.deaths}`, W / 2, 88, '#ff8a8a');
+  if (G.newBest) drawTextC(g, 'NEW BEST!', W / 2, 102, '#7dfcff');
+  else if (G.best) drawTextC(g, `BEST ${fmtTime(G.best.time)}`, W / 2, 102, '#7dfcff');
+  if (G.winT > 1.5 && Math.floor(G.t * 2) % 2 === 0) drawTextC(g, 'PRESS JUMP', W / 2, 130, '#c9d3f0');
+}
+function render() {
+  if (G.state === 'title') drawTitle(ctx);
+  else if (G.state === 'win') drawWin(ctx);
+  else {
+    drawWorld(ctx);
+    drawHUD(ctx);
+    if (G.paused) {
+      ctx.fillStyle = 'rgba(4,6,18,0.6)'; ctx.fillRect(0, 0, W, H);
+      drawTextC(ctx, 'PAUSED', W / 2, 80, '#ffffff', 2);
+      drawTextC(ctx, 'ESC TO RESUME', W / 2, 100, '#9aa6cc');
+    }
+  }
+}
+
+let last = performance.now(), acc = 0;
+function frame(now) {
+  acc += Math.min(0.1, (now - last) / 1000);
+  last = now;
+  pollGamepad();
+  while (acc >= DT) { step(DT); acc -= DT; }
+  render();
+  requestAnimationFrame(frame);
+}
+resetRoomState(rooms[0]);
+requestAnimationFrame(frame);
+window.__G = G; window.__pl = pl;
+</script>
+</body>
+</html>

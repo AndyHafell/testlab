@@ -125,14 +125,16 @@ video factory).
 ### opus 5.5 solo — 7 New One-Shots
 **Watch: (video coming — link lands here at publish)**
 
-Seven brand-new one-shot prompts, each fired once at `claude-opus-5-5` on high effort, one
-agent per prompt, all at the same time. Mostly games: a stunt bike, an idle miner, 100 cars
+Seven brand-new prompts, each fired at `claude-opus-5-5` on high effort, one agent per
+prompt, all at the same time. Each folder has a two-paragraph **gold prompt** (what we
+learned, written so any model can interpret it its own way) plus the Opus 5.5 build in
+`opus-5.5/` as the bar to beat. Mostly games: a stunt bike, an idle miner, 100 cars
 learning a track, a hard platformer, a boss fight, a skate rail, plus a narrated history Short.
 
 | # | Prompt | What it is |
 |---|--------|------------|
 | 37 | [Trials Bike](opus-5.5-solo/37-trials-bike/PROMPT.md) | physics stunt bike platformer, lean + throttle, 3 tracks, checkpoints, fault counter (three.js) |
-| 38 | [Idle Space Miner](opus-5.5-solo/38-idle-space-miner/PROMPT.md) | idle game: drills and weapons on cooldowns mine a planet, ore, upgrades, boss, offline earnings |
+| 38 | [Idle Space Miner](opus-5.5-solo/38-idle-space-miner/PROMPT.md) | idle game: one ship with every weapon on its hull blasts a 2D block planet apart, upgrades, bosses |
 | 39 | [Ghost Car AI](opus-5.5-solo/39-ghost-car-ai/PROMPT.md) | 100 neural-net F1 cars learn a stunt track by evolution, broadcast cameras — gold prompt + Opus 5.5 build |
 | 40 | [Precision Platformer](opus-5.5-solo/40-precision-platformer/PROMPT.md) | hard pixel-art platformer, dash + double jump from second one, one brutal mountain map |
 | 41 | [Souls Boss](opus-5.5-solo/41-souls-boss/PROMPT.md) | third-person 3D boss fight: stamina, dodge roll, lock-on, two-phase boss (three.js) |
